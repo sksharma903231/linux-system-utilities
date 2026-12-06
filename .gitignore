@@ -1,0 +1,6 @@
+*.tmp
+*.log
+*.out
+*.bak
+reports/
+!samples/application.log

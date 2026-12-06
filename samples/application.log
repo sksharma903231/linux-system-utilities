@@ -1,0 +1,6 @@
+2026-12-06 09:00:01 INFO Application started
+2026-12-06 09:01:12 INFO Database connection established
+2026-12-06 09:02:35 WARN Response time exceeded threshold
+2026-12-06 09:03:10 ERROR Database query failed
+2026-12-06 09:04:20 INFO Retry initiated
+2026-12-06 09:05:00 ERROR Retry failed
