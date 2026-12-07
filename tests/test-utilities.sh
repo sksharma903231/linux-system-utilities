@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 set -u
@@ -9,10 +8,11 @@ TEMP_DIR=$(mktemp -d)
 PASSED=0
 FAILED=0
 
+# Invoked indirectly through the EXIT trap.
+# shellcheck disable=SC2329
 cleanup() {
     rm -rf "$TEMP_DIR"
 }
-
 trap cleanup EXIT
 
 pass() {

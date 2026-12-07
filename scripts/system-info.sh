@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 set -u
@@ -28,6 +27,7 @@ echo "Generated: $(date)"
 print_section "OPERATING SYSTEM"
 
 if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
     . /etc/os-release
     echo "OS: ${PRETTY_NAME:-Unknown}"
 else
