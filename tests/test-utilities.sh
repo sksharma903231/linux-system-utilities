@@ -2,16 +2,24 @@
 
 set -u
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TEMP_DIR=$(mktemp -d)
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+TEMP_DIR=$(mktemp -d) || {
+    echo "ERROR: Could not create temporary test directory" >&2
+    exit 2
+}
 
 PASSED=0
 FAILED=0
+SLEEP_PID=""
 
-# Invoked indirectly through the EXIT trap.
+# Cleanup is invoked indirectly by the EXIT trap.
 # shellcheck disable=SC2329
 cleanup() {
-    rm -rf "$TEMP_DIR"
+    if [[ -n "$SLEEP_PID" ]]; then
+        kill "$SLEEP_PID" 2>/dev/null || true
+        wait "$SLEEP_PID" 2>/dev/null || true
+    fi
+    rm -rf -- "$TEMP_DIR"
 }
 trap cleanup EXIT
 
@@ -30,10 +38,22 @@ assert_contains() {
     local expected="$2"
     local test_name="$3"
 
-    if grep -Fq "$expected" <<< "$output"; then
+    if grep -Fq -- "$expected" <<< "$output"; then
         pass "$test_name"
     else
         fail "$test_name"
+    fi
+}
+
+assert_exit_code() {
+    local actual="$1"
+    local expected="$2"
+    local test_name="$3"
+
+    if [[ "$actual" -eq "$expected" ]]; then
+        pass "$test_name"
+    else
+        fail "$test_name (expected $expected, got $actual)"
     fi
 }
 
@@ -41,7 +61,7 @@ echo "======================================"
 echo "       LINUX UTILITIES TEST SUITE"
 echo "======================================"
 
-# 1. System information
+# 1-2. System information
 OUTPUT=$("$PROJECT_DIR/scripts/system-info.sh" 2>&1)
 STATUS=$?
 
@@ -58,10 +78,12 @@ else
     fail "System information returned unexpected exit code: $STATUS"
 fi
 
-# 2. Log analyser
+# 3-6. Log analyser: expected counts and input validation.
 OUTPUT=$("$PROJECT_DIR/scripts/log-analyser.sh" \
     "$PROJECT_DIR/samples/application.log" 2>&1)
 STATUS=$?
+
+assert_exit_code "$STATUS" 0 "Log analyser processes sample log"
 
 if [[ "$STATUS" -eq 0 ]]; then
     assert_contains "$OUTPUT" "Total lines: 6" \
@@ -72,47 +94,63 @@ if [[ "$STATUS" -eq 0 ]]; then
         "Log analyser counts WARN entries"
     assert_contains "$OUTPUT" "ERROR messages: 2" \
         "Log analyser counts ERROR entries"
-else
-    fail "Log analyser execution"
 fi
 
-# 3. Log analyser - missing argument
 "$PROJECT_DIR/scripts/log-analyser.sh" \
-    > "$TEMP_DIR/log-output.txt" 2>&1
-STATUS=$?
+    > "$TEMP_DIR/log-missing-argument.txt" 2>&1
+assert_exit_code "$?" 2 "Log analyser rejects missing argument"
 
-if [[ "$STATUS" -eq 2 ]]; then
-    pass "Log analyser validates missing input"
-else
-    fail "Log analyser missing input validation"
-fi
+"$PROJECT_DIR/scripts/log-analyser.sh" \
+    "$TEMP_DIR/no-such-log-file.log" \
+    > "$TEMP_DIR/log-missing-file.txt" 2>&1
+assert_exit_code "$?" 2 "Log analyser rejects missing file"
 
-# 4. Test runner - successful command
-"$PROJECT_DIR/scripts/test-runner.sh" \
-    echo "Automated test passed" \
+: > "$TEMP_DIR/empty.log"
+"$PROJECT_DIR/scripts/log-analyser.sh" "$TEMP_DIR/empty.log" \
+    > "$TEMP_DIR/log-empty-file.txt" 2>&1
+assert_exit_code "$?" 2 "Log analyser rejects empty file"
+
+# 7-11. Test runner: success, report capture, failure, and invalid input.
+REPORT_DIR="$TEMP_DIR/success-reports" \
+    "$PROJECT_DIR/scripts/test-runner.sh" \
+    printf '%s\\n' "Automation test passed" \
     > "$TEMP_DIR/runner-success.txt" 2>&1
 STATUS=$?
 
-if [[ "$STATUS" -eq 0 ]]; then
-    pass "Test runner handles successful command"
+assert_exit_code "$STATUS" 0 "Test runner handles successful command"
+
+SUCCESS_REPORT=$(find "$TEMP_DIR/success-reports" -maxdepth 1 \
+    -type f -name '*.log' -print -quit)
+
+if [[ -n "$SUCCESS_REPORT" && -f "$SUCCESS_REPORT" ]]; then
+    if grep -Fq "Automation test passed" "$SUCCESS_REPORT"; then
+        pass "Test runner captures command output in report"
+    else
+        fail "Test runner report is missing command output"
+    fi
 else
-    fail "Test runner handles successful command"
+    fail "Test runner creates a report file"
 fi
 
-# 5. Test runner - failed command
-"$PROJECT_DIR/scripts/test-runner.sh" \
-    bash -c 'exit 7' \
+REPORT_DIR="$TEMP_DIR/failure-reports" \
+    "$PROJECT_DIR/scripts/test-runner.sh" bash -c 'exit 7' \
     > "$TEMP_DIR/runner-failure.txt" 2>&1
-STATUS=$?
+assert_exit_code "$?" 7 "Test runner propagates command failure"
 
-if [[ "$STATUS" -eq 7 ]]; then
-    pass "Test runner propagates command failure"
-else
-    fail "Test runner propagates command failure"
-fi
+"$PROJECT_DIR/scripts/test-runner.sh" \
+    > "$TEMP_DIR/runner-missing-argument.txt" 2>&1
+assert_exit_code "$?" 2 "Test runner rejects missing command"
 
-# 6. Process monitor - running process
-OUTPUT=$("$PROJECT_DIR/scripts/process-check.sh" bash 2>&1)
+REPORT_DIR="$TEMP_DIR/missing-command-reports" \
+    "$PROJECT_DIR/scripts/test-runner.sh" \
+    command_that_does_not_exist_987654 \
+    > "$TEMP_DIR/runner-missing-command.txt" 2>&1
+assert_exit_code "$?" 127 "Test runner reports command-not-found exit code"
+
+# 12-14. Process monitor: start a known process for deterministic detection.
+sleep 30 &
+SLEEP_PID=$!
+OUTPUT=$("$PROJECT_DIR/scripts/process-check.sh" sleep 2>&1)
 STATUS=$?
 
 if [[ "$STATUS" -eq 0 ]]; then
@@ -122,30 +160,24 @@ else
     fail "Process monitor detects running process"
 fi
 
-# 7. Process monitor - nonexistent process
+kill "$SLEEP_PID" 2>/dev/null || true
+wait "$SLEEP_PID" 2>/dev/null || true
+SLEEP_PID=""
+
 "$PROJECT_DIR/scripts/process-check.sh" \
-    process_that_does_not_exist \
-    > "$TEMP_DIR/process-output.txt" 2>&1
-STATUS=$?
+    definitely_missing_process_987654 \
+    > "$TEMP_DIR/process-absent.txt" 2>&1
+assert_exit_code "$?" 1 "Process monitor detects absent process"
 
-if [[ "$STATUS" -eq 1 ]]; then
-    pass "Process monitor detects absent process"
-else
-    fail "Process monitor detects absent process"
-fi
-
-# 8. Process monitor - missing argument
 "$PROJECT_DIR/scripts/process-check.sh" \
-    > "$TEMP_DIR/process-invalid.txt" 2>&1
-STATUS=$?
+    > "$TEMP_DIR/process-missing-argument.txt" 2>&1
+assert_exit_code "$?" 2 "Process monitor rejects missing argument"
 
-if [[ "$STATUS" -eq 2 ]]; then
-    pass "Process monitor validates missing input"
-else
-    fail "Process monitor validates missing input"
-fi
+"$PROJECT_DIR/scripts/process-check.sh" sleep extra \
+    > "$TEMP_DIR/process-extra-argument.txt" 2>&1
+assert_exit_code "$?" 2 "Process monitor rejects extra arguments"
 
-# Final summary
+# Final summary.
 echo
 echo "======================================"
 echo "             TEST SUMMARY"
